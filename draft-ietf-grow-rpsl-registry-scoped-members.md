@@ -274,21 +274,34 @@ Deployment in both software and objects will be a gradual process, however,
 even partial deployment will reduce the potential for issues from reference
 mixups.
 
-In order to keep support for existing IRR software, the contents of
-`src-members` must match `(mp-)members` as close as possible,
-which the IRR server will ensure.
+In order to keep support for existing IRR software, every reference in
+`src-members` must also appear, with the registry prefix removed, in
+`members` or `mp-members` of the stored object. The authoritative IRR
+registry enforces this one-way consistency, and may generate missing
+`(mp-)members` entries automatically. See
+[Validation and automatic maintenance of `(mp-)members`](#validation).
 
-## Additional validation  {#validation}
+## Validation and automatic maintenance of `(mp-)members` {#validation}
+
+When comparing entries for validation, automatic generation, or warnings, the
+server MUST compare parsed member values semantically, combining repeated
+attributes, and ignoring comments, whitespace, ordering, and case. Equivalent
+textual representations of a parsed value, such as different representations of
+an IP prefix, MUST be treated as equal.
+
+### Additional validation
 
 When an authoritative IRR registry processes a set object with a `src-members`
-attribute, it MUST validate that all references in `src-members`, with the registry
-names removed, are also listed in `members` or `mp-members`.
-All values MUST be combined, regardless if they were listed in
-one attribute, or in multiple repetitions of the attribute.
+attribute, it MUST ensure that all references in `src-members`, with the registry
+names removed, are also listed in `members` or `mp-members` in the stored object.
 
-This ensures that the new `src-members` can be used, providing the benefits
-for updated resolver software, while still having a consistent `(mp-)members` available
-for older software.
+This ensures that migrating an object to `src-members` does not cause an
+outage for older software: updated resolvers can use `src-members`, while
+`(mp-)members` still lists the same primary keys for older software.
+The requirement is enforced either by rejecting the submission, or by
+automatically generating the missing `(mp-)members` entries first, as
+described in [Automatic generation of `(mp-)members`](#generation).
+In the latter case the check MUST be applied to the object after such generation.
 
 IRR registry software is RECOMMENDED to make the `src-members` attribute
 mandatory on all new as-set/route-set objects, and MAY make it required when modifying
@@ -306,7 +319,7 @@ source: EXAMPLE
 ~~~~
 {: title='Valid object'}
 
-Example of an invalid object\:
+Example of a submission that violates the rule above as submitted\:
 
 ~~~~ rpsl
 route-set: RS-EXAMPLE
@@ -317,52 +330,102 @@ src-members: 192.0.2.0/24, RIPE::RS-OTHER
 src-members: NTTCOM::RS-SRCMBRONLY, 2001:db8::/32
 source: EXAMPLE
 ~~~~
-{: title='Invalid object: inconsistent inclusion of NTTCOM::RS-SRCMBRONLY, and 200:db8::/36 vs /32. Note: the inclusion RS-MPMBRONLY only in mp-members is permitted.'}
+{: title='Invalid as submitted: NTTCOM::RS-SRCMBRONLY and 2001:db8::/32 are in src-members but not in (mp-)members. Note: the inclusion of RS-MPMBRONLY only in mp-members is permitted.'}
 
-## Automatic generation of `(mp-)members`
+A registry that does not perform automatic generation MUST reject this
+submission. A registry that does will instead add `RS-SRCMBRONLY` and
+`2001:db8::/32` to `mp-members` and then accept it.
 
-Managing multiple copies of the same records is tedious for users.
-Therefore, IRR registry software is RECOMMENDED to automatically
-fill `(mp-)members`, if not specified by the user, based on `src-members`,
-in authoritative objects, when the user creates or updates the object.
+### Automatic generation of `(mp-)members` {#generation}
 
-Specifically, for authoritative IRR registries\:
+Manually maintaining both `src-members` and `(mp-)members` is tedious
+for users. Therefore, an authoritative IRR server can
+automatically fill `(mp-)members` from `src-members`, so that users only have
+to edit `src-members` in most cases.
 
-* It is RECOMMENDED that when creating/updating a route-set object
-  with a `src-members` attribute, but without both a `members` and `mp-members`
-  attribute, the software fills the `mp-members` attribute automatically with the contents
-  of `src-members`, with the IRR registry prefix removed from references.
-* It is RECOMMENDED that when creating/updating an as-set object
-  with a `src-members` attribute, but without a `members`
-  attribute, the software fills the `members` attribute automatically with the contents
-  of `src-members`, with the IRR registry prefix removed from references.
+When a submission contains `src-members`, the authoritative server SHOULD add
+each `src-members` entry to `(mp-)members` with the registry prefix removed.
+When doing this, the server MUST skip entries already present in any submitted `(mp-)members`
+attribute.
 
-When filling these attributes automatically, it is RECOMMENDED that the
-software append a comment to each generated attribute, noting that its
-value was synthesized from `src-members`. This shows users where the
-data in the object originated, which aids debugging.
-Alternatively, software MAY record this
-in a generated `remarks` attribute instead.
+Generation adds to `members` on an as-set. On a route-set, it adds to `members` for AS
+numbers and as-set names ({{RFC2622}}, Section 5.3), and `mp-members` for all
+other entries.
+
+The registry MUST NOT remove or change any items from the submitted `(mp-)members`
+attributes, because an item present in `(mp-)members` but not `src-members`
+has an ambiguous intention. To remove a member entirely, the user manually removes
+it from `src-members` and `(mp-)members` in the same submission.
+
+The registry SHOULD return an informational message describing any entries
+it generated, for clarity.
+
+Non-authoritative servers MUST NOT generate `(mp-)members` automatically.
+
+IRR registry software MUST NOT derive `src-members` from `(mp-)members`
+at any time, as this is inherently unreliable.
+
+#### Warnings to users
+
+An authoritative IRR server SHOULD return warning messages for these cases.
+In these warnings, the server ignores registry prefixes when comparing
+entries.
+
+* The stored `src-members` contains an entry that the user's submission
+  removes. The submitted `(mp-)members` still lists it. This may be
+  an incomplete removal, but it may be intentional.
+  Example message\: "AS-OTHER is still in members after its removal from
+  src-members. It will be resolved without registry scope in future queries.
+  Remove it from both to remove the member entirely."
+* An entry is included in the stored `src-members` and `(mp-)members`. The user's submission
+  keeps it in `src-members` but removes it from every `(mp-)members` attribute.
+  If the server's automatic generation adds it back, it warns that the
+  removal may be incomplete.
+  Example message\: "AS-FOO remains in src-members and was re-added to members
+  by the server automatically. Remove it from both to remove the member entirely."
+
+#### Example
+
+Consider the following existing as-set\:
 
 ~~~~ rpsl
-route-set: RS-EXAMPLE
-src-members: 192.0.2.0/24, RIPE::RS-OTHER, 2001:db8::/32
-mp-members: 192.0.2.0/24, RS-OTHER, 2001:db8::/32 # synthesized from src-members
+as-set: AS-EXAMPLE
+src-members: AS65000, RIPE::AS-OTHER
+members: AS65000, AS-OTHER, AS-UNKNOWNSRC
 source: EXAMPLE
 ~~~~
-{: title='Object with automatically generated mp-members and origin comment'}
+{: title='Existing as-set whose members partly match src-members'}
 
-The registry MAY return an informational message to the user about
-the modifications.
-The objects MUST NOT be modified if already submitted with any
-`members` or `mp-members` attribute, though the [validation rules noted
-earlier](#validation) MUST still be applied.
-Non-authoritative servers MUST NOT generate `members` or `mp-members`
-automatically.
+To add `ARIN::AS-NEW`, the user can submit the object with only `src-members`
+changed\:
 
-IRR registry software MUST NOT attempt to automatically derive
-`src-members` from `(mp-)members`, as this cannot be done reliably.
+~~~~ rpsl
+as-set: AS-EXAMPLE
+src-members: AS65000, RIPE::AS-OTHER, ARIN::AS-NEW
+members: AS65000, AS-OTHER, AS-UNKNOWNSRC
+source: EXAMPLE
+~~~~
+{: title='User submission - note they did not add AS-NEW to members'}
 
+The registry adds `AS-NEW` to `members` and returns an informational
+message. `members` becomes
+`AS65000, AS-OTHER, AS-NEW, AS-UNKNOWNSRC`.
+
+If the user now tries to remove `RIPE::AS-OTHER`, but does so incompletely\:
+
+~~~~ rpsl
+as-set: AS-EXAMPLE
+src-members: AS65000, ARIN::AS-NEW
+members: AS65000, AS-OTHER, AS-NEW, AS-UNKNOWNSRC
+source: EXAMPLE
+~~~~
+{: title='User submission - removed `RIPE::AS-OTHER` from src-members only'}
+
+The user probably intended to remove `RIPE::AS-OTHER`, but there isn't enough
+context to be sure. Instead, the submission
+only removes its registry scope. The server still resolves `AS-OTHER` through
+`members`, but without registry scope. This is permitted, but the server issues
+a warning.
 
 ## Multiple references to the same primary key
 
@@ -380,9 +443,9 @@ all references from `src-members` are unique.
 
 This reduces ambiguity regarding backwards compatibility with `(mp-)members`
 described earlier.
-If allowed, the attribute `src-members: RIPE::AS-OTHER, ARIN::AS-OTHER` would
-refer to two different sets, whereas the translation `mp-members: AS-OTHER`
-only refers to one set.
+If allowed in an as-set, the attribute
+`src-members: RIPE::AS-OTHER, ARIN::AS-OTHER` would refer to two different sets,
+whereas the translation `members: AS-OTHER` only refers to one set.
 
 # References in policy and filter attributes
 
